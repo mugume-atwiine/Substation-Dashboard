@@ -1,0 +1,25 @@
+{
+  "name": "digital-twin-dashboard",
+  "version": "2.0.0",
+  "description": "Digital Twin Substation Monitoring Dashboard with SCADA, SLD, 3D Twin, and Control Features",
+  "private": true,
+  "dependencies": {
+    "@react-three/drei": "^9.92.0",
+    "@react-three/fiber": "^8.15.0",
+    "lucide-react": "^0.300.0",
+    "mqtt": "^5.3.0",
+    "react": "^18.2.0",
+    "react-dom": "^18.2.0",
+    "recharts": "^2.10.0",
+    "three": "^0.160.0"
+  },
+  "devDependencies": {
+    "@vitejs/plugin-react": "^6.0.1",
+    "vite": "^8.0.9"
+  },
+  "scripts": {
+    "dev": "vite",
+    "build": "vite build",
+    "preview": "vite preview"
+  }
+}

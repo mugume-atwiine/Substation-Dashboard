@@ -1,23 +1,14 @@
 import { Server, Clock, Wifi } from 'lucide-react'
 
 function SystemStatus({ status, connected }) {
-  const formatUptime = (seconds) => {
-    const hours = Math.floor(seconds / 3600)
-    const minutes = Math.floor((seconds % 3600) / 60)
-    return `${hours}h ${minutes}m`
+  const formatUptime = s => `${Math.floor(s/3600)}h ${Math.floor((s%3600)/60)}m`
+  const badge = st => {
+    if (st === 'online')  return 'status-good'
+    if (st === 'warning') return 'status-warn'
+    if (st === 'offline') return 'status-error'
+    return 'status-unknown'
   }
-
-  const getStatusColor = (deviceStatus) => {
-    switch(deviceStatus) {
-      case 'online': return 'status-good'
-      case 'warning': return 'status-warn'
-      case 'offline': return 'status-error'
-      default: return 'status-unknown'
-    }
-  }
-
-  const timeSinceUpdate = Math.floor((Date.now() - status.lastUpdate) / 1000)
-  const isStale = timeSinceUpdate > 30 // Data older than 30s is stale
+  const stale = Math.floor((Date.now() - status.lastUpdate) / 1000) > 30
 
   return (
     <div className="system-status">
@@ -29,31 +20,19 @@ function SystemStatus({ status, connected }) {
         </div>
       </div>
 
-      <div className="status-divider"></div>
+      <div className="status-divider" />
 
       <div className="status-section">
         <Server size={18} />
         <div className="status-info">
           <span className="status-label">ESP32 Controller</span>
-          <span className={`status-badge ${getStatusColor(status.esp32Status)}`}>
+          <span className={`status-badge ${badge(status.esp32Status)}`}>
             {status.esp32Status || 'Unknown'}
           </span>
         </div>
       </div>
 
-      <div className="status-divider"></div>
-
-      <div className="status-section">
-        <Server size={18} />
-        <div className="status-info">
-          <span className="status-label">RPi4 Gateway</span>
-          <span className={`status-badge ${getStatusColor(status.rpi4Status)}`}>
-            {status.rpi4Status || 'Unknown'}
-          </span>
-        </div>
-      </div>
-
-      <div className="status-divider"></div>
+      <div className="status-divider" />
 
       <div className="status-section">
         <Wifi size={18} />
@@ -65,16 +44,13 @@ function SystemStatus({ status, connected }) {
         </div>
       </div>
 
-      {isStale && (
+      {stale && (
         <>
-          <div className="status-divider"></div>
-          <div className="status-section status-warning">
-            <span className="stale-warning">⚠ Data stale ({timeSinceUpdate}s)</span>
-          </div>
+          <div className="status-divider" />
+          <span className="stale-warning">⚠ Data stale</span>
         </>
       )}
     </div>
   )
 }
-
 export default SystemStatus

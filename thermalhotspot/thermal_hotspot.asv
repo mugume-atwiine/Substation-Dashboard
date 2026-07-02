@@ -1,0 +1,185 @@
+%% =========================================================
+%  Thermal Hotspot Detection — Headless Background Processor
+%  
+%  Reads PNG saved by dashboard Save Frame button via
+%  thermal_bridge.js, runs YOUR createMask exactly as tuned,
+%  draws bounding boxes, publishes annotated image to MQTT.
+%
+%  WORKFLOW:
+%    Dashboard → Save Frame → PNG saved to frames folder
+%    thermal_bridge.js → watches folder → notifies MATLAB
+%    MATLAB → createMask → boxes → alert.json
+%    thermal_bridge.js → publishes alert.json to MQTT
+%    Dashboard → displays annotated image
+% =========================================================
+
+clear; clc;
+
+%% ── Configuration ────────────────────────────────────────
+FRAMES_DIR    = 'D:\Desktop\Dashboard design\thermalhotspot\frames';
+LATEST_PNG    = fullfile(FRAMES_DIR, 'latest.png');
+LATEST_JSON   = fullfile(FRAMES_DIR, 'latest.json');
+ALERT_FILE    = fullfile(FRAMES_DIR, 'alert.json');
+POLL_INTERVAL = 0.2;   % seconds
+
+%% ── Output folder ────────────────────────────────────────
+outDir = fullfile(FRAMES_DIR, 'annotated');
+if ~exist(outDir, 'dir'), mkdir(outDir); end
+
+fprintf('==============================================\n');
+fprintf('  MATLAB Thermal Hotspot Processor\n');
+fprintf('  Watching: %s\n', LATEST_PNG);
+fprintf('  Press Ctrl+C to stop.\n');
+fprintf('==============================================\n\n');
+
+frameCount  = 0;
+alertCount  = 0;
+lastModTime = 0;
+
+%% ── Main loop ────────────────────────────────────────────
+while true
+    try
+        %% ── 1. Wait for new PNG from dashboard ───────────
+        if ~exist(LATEST_PNG, 'file')
+            pause(POLL_INTERVAL)
+            continue
+        end
+
+        info = dir(LATEST_PNG);
+        if info.datenum <= lastModTime
+            pause(POLL_INTERVAL)
+            continue
+        end
+        lastModTime = info.datenum;
+        frameCount  = frameCount + 1;
+
+        fprintf('Frame %d received — processing...\n', frameCount);
+
+        %% ── 2. Read the PNG exactly as dashboard saved it ─
+        img = imread(LATEST_PNG);
+
+        %% ── 3. Run YOUR createMask (completely unchanged) ─
+        [BW, ~] = createMask(img);
+
+        %% ── 4. Find connected regions ────────────────────
+        stats    = regionprops(BW, 'BoundingBox');
+        numBoxes = length(stats);
+
+        fprintf('  Regions found: %d\n', numBoxes);
+
+        %% ── 5. Draw bounding boxes on image ──────────────
+        annotated = img;
+
+        for k = 1:numBoxes
+            bb = stats(k).BoundingBox;
+            x1 = max(1,          round(bb(1)));
+            y1 = max(1,          round(bb(2)));
+            x2 = min(size(img,2), round(bb(1) + bb(3)));
+            y2 = min(size(img,1), round(bb(2) + bb(4)));
+
+            % Draw red rectangle 3px thick
+            for t = 0:2
+                % Top edge
+                if y1+t <= size(img,1)
+                    annotated(y1+t, x1:x2, 1) = 244;
+                    annotated(y1+t, x1:x2, 2) = 17;
+                    annotated(y1+t, x1:x2, 3) = 0;
+                end
+                % Bottom edge
+                if y2-t >= 1
+                    annotated(y2-t, x1:x2, 1) = 244;
+                    annotated(y2-t, x1:x2, 2) = 17;
+                    annotated(y2-t, x1:x2, 3) = 0;
+                end
+                % Left edge
+                if x1+t <= size(img,2)
+                    annotated(y1:y2, x1+t, 1) = 244;
+                    annotated(y1:y2, x1+t, 2) = 17;
+                    annotated(y1:y2, x1+t, 3) = 0;
+                end
+                % Right edge
+                if x2-t >= 1
+                    annotated(y1:y2, x2-t, 1) = 244;
+                    annotated(y1:y2, x2-t, 2) = 17;
+                    annotated(y1:y2, x2-t, 3) = 0;
+                end
+            end
+
+            fprintf('  Box %d: x=%.0f y=%.0f w=%.0f h=%.0f\n', ...
+                k, bb(1), bb(2), bb(3), bb(4));
+        end
+
+        %% ── 6. Read temperature data from latest.json ────
+        tMin = 0; tMax = 0; hasHotspot = false;
+        if exist(LATEST_JSON, 'file')
+            fid  = fopen(LATEST_JSON, 'r');
+            raw  = fread(fid, '*char')';
+            fclose(fid);
+            jdata      = jsondecode(raw);
+            tMin       = jdata.min;
+            tMax       = jdata.max;
+            hasHotspot = tMax > 50 && numBoxes > 0;
+        end
+
+        %% ── 7. Save annotated PNG ────────────────────────
+        pngPath = fullfile(outDir, 'latest_annotated.png');
+        imwrite(annotated, pngPath);
+
+        % Also save timestamped copy
+        stampPath = fullfile(outDir, ...
+            sprintf('annotated_%04d.png', frameCount));
+        imwrite(annotated, stampPath);
+
+        %% ── 8. Convert to base64 and write alert.json ────
+        fid   = fopen(pngPath, 'rb');
+        bytes = fread(fid, '*uint8');
+        fclose(fid);
+
+        import java.util.Base64
+        encoder = java.util.Base64.getEncoder();
+        b64     = char(encoder.encode(bytes))';
+
+        alertData = struct(...
+            'timestamp',  datestr(now, 'yyyy-mm-dd HH:MM:SS'), ...
+            'frame',      frameCount, ...
+            'maxTemp',    tMax, ...
+            'minTemp',    tMin, ...
+            'hotspots',   numBoxes, ...
+            'hasHotspot', hasHotspot, ...
+            'image',      ['data:image/png;base64,' b64]);
+
+        fid = fopen(ALERT_FILE, 'w');
+        fprintf(fid, '%s', jsonencode(alertData));
+        fclose(fid);
+
+        if hasHotspot
+            alertCount = alertCount + 1;
+            fprintf('[ALERT %d] Hotspot! Max=%.1f°C | %d box(es)\n\n', ...
+                alertCount, tMax, numBoxes);
+        else
+            fprintf('  No hotspot (Max=%.1f°C)\n\n', tMax);
+        end
+
+    catch e
+        fprintf('Error: %s\n', e.message);
+        pause(POLL_INTERVAL)
+    end
+end
+
+%% ── YOUR createMask — completely unchanged ───────────────
+function [BW, maskedRGBImage] = createMask(RGB)
+% Auto-generated by colorThresholder app on 04-Jun-2026
+I = rgb2ycbcr(RGB);
+
+channel1Min = 0.000;   channel1Max = 255.000;
+channel2Min = 0.000;   channel2Max = 118.000;
+channel3Min = 0.000;   channel3Max = 255.000;
+
+sliderBW = (I(:,:,1) >= channel1Min) & (I(:,:,1) <= channel1Max) & ...
+           (I(:,:,2) >= channel2Min) & (I(:,:,2) <= channel2Max) & ...
+           (I(:,:,3) >= channel3Min) & (I(:,:,3) <= channel3Max);
+BW = sliderBW;
+
+maskedRGBImage = RGB;
+maskedRGBImage(repmat(~BW,[1 1 3])) = 0;
+end

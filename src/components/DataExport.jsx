@@ -1,241 +1,185 @@
 import { useState, useEffect } from 'react'
-import { Download, Filter, Database, Calendar, RefreshCw, AlertTriangle, Wifi } from 'lucide-react'
+import { Download, Filter, Database, Calendar, RefreshCw, AlertTriangle } from 'lucide-react'
 
-// FastAPI server address — always localhost since server runs on same laptop
-const API_URL = 'http://localhost:8000'
+const API = 'http://localhost:3001'
 
-function DataExport({ alerts: liveAlerts }) {
+function DataExport({ authToken }) {
   const [hours,    setHours]    = useState(24)
   const [readings, setReadings] = useState([])
-  const [dbAlerts, setDbAlerts] = useState([])
+  const [alerts,   setAlerts]   = useState([])
   const [summary,  setSummary]  = useState(null)
   const [loading,  setLoading]  = useState(true)
+  const [error,    setError]    = useState('')
   const [page,     setPage]     = useState(0)
+  const ROWS = 20
 
-  // NEW: track whether FastAPI server is reachable
-  const [serverOnline, setServerOnline] = useState(true)
-  const [errorMsg,     setErrorMsg]     = useState('')
+  useEffect(() => { fetchAll() }, [hours])
 
-  const ROWS_PER_PAGE = 20
-
-  useEffect(() => {
-    fetchAllData()
-  }, [hours])
-
-  // ── Main data fetcher ──────────────────────────────────────
-  async function fetchAllData() {
+  async function fetchAll() {
     setLoading(true)
     setPage(0)
-    setErrorMsg('')
-
+    setError('')
     try {
-      // Fetch all 3 endpoints at the same time (faster than one by one)
-      const [readingsRes, alertsRes, summaryRes] = await Promise.all([
-        fetch(`${API_URL}/api/readings?hours=${hours}&limit=1000`),
-        fetch(`${API_URL}/api/alerts?hours=${hours}&limit=500`),
-        fetch(`${API_URL}/api/summary?hours=${hours}`)
-      ])
-
-      // Parse JSON responses
-      const readingsData = await readingsRes.json()
-      const alertsData   = await alertsRes.json()
-      const summaryData  = await summaryRes.json()
-
-      setReadings(readingsData.readings || [])
-      setDbAlerts(alertsData.alerts     || [])
-      setSummary(summaryData)
-      setServerOnline(true)   // Server is reachable ✅
-
-    } catch (err) {
-      // ── FastAPI is not running or unreachable ──────────────
-      console.error('Failed to fetch from API:', err)
-      setServerOnline(false)
-
-      // Give the user a helpful message instead of silent failure
-      if (err.message.includes('Failed to fetch') ||
-          err.message.includes('ERR_CONNECTION_REFUSED')) {
-        setErrorMsg(
-          'Cannot reach FastAPI server at ' + API_URL + '. ' +
-          'Please start it with: uvicorn main:app --host 0.0.0.0 --port 8000 --reload'
-        )
-      } else {
-        setErrorMsg('Error: ' + err.message)
+      // Test connection first
+      const test = await fetch(`${API}/api/summary?hours=${hours}`)
+      if (!test.ok) {
+        setError(`API returned ${test.status} — check thermal_bridge.js is running`)
+        setLoading(false)
+        return
       }
 
-    } finally {
-      setLoading(false)
+      const [rR, rA, rS] = await Promise.all([
+        fetch(`${API}/api/readings?hours=${hours}&limit=1000`),
+        fetch(`${API}/api/alerts?hours=${hours}&limit=200`),
+        fetch(`${API}/api/summary?hours=${hours}`)
+      ])
+
+      const dR = await rR.json()
+      const dA = await rA.json()
+      const dS = await rS.json()
+
+      const rows = dR.readings || []
+      setReadings(rows)
+      setAlerts(dA.alerts || [])
+      setSummary(dS)
+
+      if (rows.length === 0) {
+        setError(`No readings in the last ${hours} hour(s). ` +
+          'Either the bridge just started or sensor data is not being stored. ' +
+          'Check your terminal for [DB] messages.')
+      }
+
+    } catch (e) {
+      if (e.message.includes('fetch') || e.message.includes('refused')) {
+        setError(
+          'Cannot reach thermal_bridge.js at ' + API + '. ' +
+          'Make sure it is running: node thermal_bridge.js'
+        )
+      } else {
+        setError('Error: ' + e.message)
+      }
+      setReadings([])
+      setAlerts([])
+      setSummary(null)
     }
+    setLoading(false)
   }
 
-  // ── Helpers ────────────────────────────────────────────────
-  const formatTimestamp = (ts) =>
-    new Date(ts).toISOString().replace('T', ' ').slice(0, 19)
+  const fmt = ts => new Date(ts).toLocaleString('sv-SE').slice(0,19)
+  const totalPages = Math.ceil(readings.length / ROWS)
+  const pageData   = readings.slice(page * ROWS, (page + 1) * ROWS)
 
-  const totalPages    = Math.ceil(readings.length / ROWS_PER_PAGE)
-  const paginatedData = readings.slice(
-    page * ROWS_PER_PAGE,
-    (page + 1) * ROWS_PER_PAGE
-  )
-
-  // ── CSV Export — Sensor Data ───────────────────────────────
-  const exportSensorDataCSV = () => {
-    const headers = ['Timestamp', 'Voltage (V)', 'Current (A)', 'Power (W)', 'Temperature (°C)']
-    const rows = readings.map(d => [
-      formatTimestamp(d.recorded_at),
-      d.voltage     ?? 'N/A',
-      d.current_a   ?? 'N/A',
-      d.power_w     ?? 'N/A',
-      d.temperature ?? 'N/A'
-    ])
+  const exportCSV = (rows, headers, filename) => {
     const csv = [
-      '# Digital Twin Substation Monitor - Sensor Data Export',
+      `# Digital Twin Substation Monitor — ${filename}`,
       `# Generated: ${new Date().toISOString()}`,
       `# Records: ${rows.length}`,
-      '# Student ID: 21/U/0392 | Makerere University',
       '',
       headers.join(','),
       ...rows.map(r => r.join(','))
     ].join('\n')
-
-    const blob = new Blob([csv], { type: 'text/csv' })
-    const link = document.createElement('a')
-    link.href = URL.createObjectURL(blob)
-    link.download = `substation_sensors_${Date.now()}.csv`
-    link.click()
+    const a = document.createElement('a')
+    a.href = URL.createObjectURL(new Blob([csv], { type: 'text/csv' }))
+    a.download = `${filename}_${Date.now()}.csv`
+    a.click()
   }
 
-  // ── CSV Export — Alerts ────────────────────────────────────
-  const exportAlertsCSV = () => {
-    const headers = ['Timestamp', 'Severity', 'Message', 'Temperature (°C)', 'Location']
-    const rows = dbAlerts.map(a => [
-      formatTimestamp(a.recorded_at),
-      a.severity,
-      `"${a.message}"`,
-      a.temperature ?? 'N/A',
-      a.location    ?? 'N/A'
-    ])
-    const csv = [
-      '# Digital Twin Substation Monitor - Alerts Export',
-      `# Generated: ${new Date().toISOString()}`,
-      `# Total: ${rows.length}`,
-      '',
-      headers.join(','),
-      ...rows.map(r => r.join(','))
-    ].join('\n')
+  const exportReadings = () => exportCSV(
+    readings.map(d => [
+      fmt(d.recorded_at),
+      d.v_pri ?? '', d.i_pri ?? '', d.p_pri ?? '',
+      d.v_sec ?? '', d.i_sec ?? '', d.p_sec ?? '',
+      d.temperature ?? ''
+    ]),
+    ['Timestamp', 'V_pri(V)', 'I_pri(A)', 'P_pri(W)',
+     'V_sec(V)', 'I_sec(A)', 'P_sec(W)', 'Temp(°C)'],
+    'sensor_readings'
+  )
 
-    const blob = new Blob([csv], { type: 'text/csv' })
-    const link = document.createElement('a')
-    link.href = URL.createObjectURL(blob)
-    link.download = `substation_alerts_${Date.now()}.csv`
-    link.click()
-  }
+  const exportAlerts = () => exportCSV(
+    alerts.map(a => [
+      fmt(a.recorded_at),
+      a.max_temp ?? '', a.min_temp ?? '',
+      a.hotspot_count ?? '', a.p_pri_at_alert ?? '',
+      a.regression_predicted_temp ?? '',
+      a.email_sent ? 'YES' : 'NO'
+    ]),
+    ['Timestamp', 'Max Temp(°C)', 'Min Temp(°C)',
+     'Regions', 'P_pri at Alert(W)', 'Regression Predicted(°C)', 'Email Sent'],
+    'thermal_alerts'
+  )
 
-  // ── RENDER ─────────────────────────────────────────────────
   return (
     <div className="data-export-view">
 
-      {/* ── Header ── */}
+      {/* Header */}
       <div className="export-header">
         <div>
           <h2>Data Logging &amp; Export</h2>
-          <p className="export-subtitle">Historical records from PostgreSQL database</p>
+          <p className="export-subtitle">
+            PostgreSQL · 30-second averages · {readings.length} records loaded
+          </p>
         </div>
-        <div style={{ display: 'flex', alignItems: 'center', gap: '12px' }}>
-
-          {/* Server status indicator — NEW */}
-          <div style={{
-            display: 'flex',
-            alignItems: 'center',
-            gap: '6px',
-            padding: '6px 12px',
-            borderRadius: '20px',
-            fontSize: '13px',
-            fontWeight: '600',
-            background: serverOnline ? '#007566' : '#c0392b',
-            color: 'white'
-          }}>
-            <Wifi size={14} />
-            {serverOnline ? 'API Online' : 'API Offline'}
-          </div>
-
-          <button className="export-btn" onClick={fetchAllData}>
-            <RefreshCw size={16} /> Refresh
-          </button>
-        </div>
+        <button className="export-btn" onClick={fetchAll} disabled={loading}>
+          <RefreshCw size={16} /> {loading ? 'Loading...' : 'Refresh'}
+        </button>
       </div>
 
-      {/* ── Server offline error banner — NEW ── */}
-      {!serverOnline && (
+      {/* Error banner */}
+      {error && (
         <div style={{
-          background: '#fff5f5',
-          border: '2px solid #c0392b',
-          borderRadius: '10px',
-          padding: '20px 24px',
-          marginBottom: '20px',
-          display: 'flex',
-          gap: '16px',
-          alignItems: 'flex-start'
+          background:   'rgba(244,17,0,0.07)',
+          border:       '1.5px solid rgba(244,17,0,0.25)',
+          borderRadius: 10,
+          padding:      '16px 20px',
+          display:      'flex',
+          gap:          14,
+          alignItems:   'flex-start',
         }}>
-          <AlertTriangle size={24} color="#c0392b" style={{ flexShrink: 0, marginTop: '2px' }} />
+          <AlertTriangle size={20} color="#F41100" style={{ flexShrink: 0, marginTop: 2 }} />
           <div>
-            <div style={{ fontWeight: '700', color: '#c0392b', fontSize: '16px', marginBottom: '8px' }}>
-              FastAPI Server is not running
+            <div style={{ fontWeight: 700, color: '#B50D00', marginBottom: 6 }}>
+              Data not available
             </div>
-            <div style={{ color: '#555', fontSize: '14px', marginBottom: '12px' }}>
-              {errorMsg}
-            </div>
-            <div style={{ background: '#1a1a1a', color: '#00ff88', padding: '12px 16px', borderRadius: '6px', fontFamily: 'monospace', fontSize: '13px' }}>
-              <div style={{ color: '#888', marginBottom: '4px' }}># Open Command Prompt and run:</div>
-              <div>cd D:\Desktop\substation-api</div>
-              <div>venv\Scripts\activate</div>
-              <div>uvicorn main:app --host 0.0.0.0 --port 8000 --reload</div>
-            </div>
-            <div style={{ marginTop: '12px', fontSize: '13px', color: '#777' }}>
-              Then click <strong>Refresh</strong> above — or use <strong>start-all.bat</strong> to start everything at once.
+            <div style={{ fontSize: 13, color: '#555' }}>{error}</div>
+            <div style={{
+              marginTop:    10,
+              background:   '#1a1a1a',
+              color:        '#00ff88',
+              padding:      '10px 14px',
+              borderRadius: 6,
+              fontFamily:   'monospace',
+              fontSize:     12,
+            }}>
+              # Diagnose in pgAdmin:<br />
+              SELECT COUNT(*), MAX(recorded_at) FROM sensor_readings;<br /><br />
+              # Check API directly in browser:<br />
+              http://localhost:3001/api/readings?hours=24&amp;limit=5
             </div>
           </div>
         </div>
       )}
 
-      {/* ── Summary cards ── */}
-      {summary && serverOnline && (
+      {/* Summary cards */}
+      {summary && !error && (
         <div className="stats-grid">
-          <div className="stat-card">
-            <div className="stat-card-label">Total Records</div>
-            <div className="stat-card-value">{summary.total_readings}</div>
-          </div>
-          <div className="stat-card">
-            <div className="stat-card-label">Avg Temperature</div>
-            <div className="stat-card-value">
-              {summary.avg_temperature != null ? summary.avg_temperature + '°C' : '—'}
+          {[
+            ['Total Readings',  summary.total_readings],
+            ['Avg Temperature', summary.avg_temperature != null ? summary.avg_temperature + '°C' : '—'],
+            ['Max Temperature', summary.max_temperature != null ? summary.max_temperature + '°C' : '—'],
+            ['Avg V_pri',       summary.avg_v_pri != null ? summary.avg_v_pri + ' V' : '—'],
+            ['Avg P_pri',       summary.avg_p_pri != null ? summary.avg_p_pri + ' W' : '—'],
+            ['Total Alerts',    summary.total_alerts],
+          ].map(([lbl, val]) => (
+            <div className="stat-card" key={lbl}>
+              <div className="stat-card-label">{lbl}</div>
+              <div className="stat-card-value">{val}</div>
             </div>
-          </div>
-          <div className="stat-card">
-            <div className="stat-card-label">Max Temperature</div>
-            <div className="stat-card-value highlight">
-              {summary.max_temperature != null ? summary.max_temperature + '°C' : '—'}
-            </div>
-          </div>
-          <div className="stat-card">
-            <div className="stat-card-label">Avg Voltage</div>
-            <div className="stat-card-value">
-              {summary.avg_voltage != null ? summary.avg_voltage + ' V' : '—'}
-            </div>
-          </div>
-          <div className="stat-card">
-            <div className="stat-card-label">Avg Current</div>
-            <div className="stat-card-value">
-              {summary.avg_current != null ? summary.avg_current + ' A' : '—'}
-            </div>
-          </div>
-          <div className="stat-card">
-            <div className="stat-card-label">Total Alerts</div>
-            <div className="stat-card-value">{summary.total_alerts}</div>
-          </div>
+          ))}
         </div>
       )}
 
-      {/* ── Controls ── */}
+      {/* Controls */}
       <div className="export-controls">
         <div className="filter-group">
           <label><Calendar size={16} /> Time Range:</label>
@@ -247,78 +191,67 @@ function DataExport({ alerts: liveAlerts }) {
           </select>
         </div>
         <div className="export-buttons">
-          <button
-            className="export-btn export-csv"
-            onClick={exportSensorDataCSV}
-            disabled={readings.length === 0}
-          >
+          <button className="export-btn export-csv"
+            onClick={exportReadings} disabled={!readings.length}>
             <Download size={16} /> Sensor Data (CSV)
           </button>
-          <button
-            className="export-btn export-alerts"
-            onClick={exportAlertsCSV}
-            disabled={dbAlerts.length === 0}
-          >
-            <Download size={16} /> Alerts (CSV)
+          <button className="export-btn export-alerts"
+            onClick={exportAlerts} disabled={!alerts.length}>
+            <Download size={16} /> Thermal Alerts (CSV)
           </button>
         </div>
       </div>
 
-      {/* ── Data table ── */}
+      {/* Readings table */}
       <div className="data-table-container">
         <div className="table-header">
           <div className="table-title">
             <Database size={18} />
-            <span>Sensor Log — from PostgreSQL database</span>
+            <span>Sensor Readings — PostgreSQL</span>
           </div>
           <div className="table-info">
-            {loading
-              ? 'Loading...'
-              : serverOnline
-                ? `${readings.length} records`
-                : 'Server offline'}
+            {loading ? 'Loading...' : `${readings.length} records`}
           </div>
         </div>
-
         <div className="data-table-wrapper">
           <table className="data-table">
             <thead>
               <tr>
                 <th>#</th>
                 <th>Timestamp</th>
-                <th>Voltage (V)</th>
-                <th>Current (A)</th>
-                <th>Power (W)</th>
-                <th>Temperature (°C)</th>
+                <th>V_pri (V)</th>
+                <th>I_pri (A)</th>
+                <th>P_pri (W)</th>
+                <th>V_sec (V)</th>
+                <th>I_sec (A)</th>
+                <th>P_sec (W)</th>
+                <th>Temp (°C)</th>
               </tr>
             </thead>
             <tbody>
               {loading ? (
+                <tr><td colSpan="9" className="no-data">Loading from database...</td></tr>
+              ) : pageData.length === 0 ? (
                 <tr>
-                  <td colSpan="6" className="no-data">Loading from database...</td>
-                </tr>
-              ) : !serverOnline ? (
-                <tr>
-                  <td colSpan="6" className="no-data" style={{ color: '#c0392b' }}>
-                    ⚠ FastAPI server offline — start it and click Refresh
+                  <td colSpan="9" className="no-data">
+                    No readings found — check the error banner above for next steps
                   </td>
                 </tr>
-              ) : paginatedData.length === 0 ? (
-                <tr>
-                  <td colSpan="6" className="no-data">No data for selected time range</td>
-                </tr>
               ) : (
-                paginatedData.map((d, i) => (
+                pageData.map((d, i) => (
                   <tr key={d.id}>
-                    <td className="row-num">{page * ROWS_PER_PAGE + i + 1}</td>
-                    <td className="col-time">{formatTimestamp(d.recorded_at)}</td>
-                    <td className="col-voltage">{d.voltage     ?? '—'}</td>
-                    <td className="col-current">{d.current_a   ?? '—'}</td>
-                    <td className="col-power"  >{d.power_w     ?? '—'}</td>
-                    <td className={`col-temp ${
-                      d.temperature > 85 ? 'temp-critical' :
-                      d.temperature > 70 ? 'temp-warning'  : ''
-                    }`}>
+                    <td className="row-num">{page * ROWS + i + 1}</td>
+                    <td className="col-time">{fmt(d.recorded_at)}</td>
+                    <td>{d.v_pri ?? '—'}</td>
+                    <td>{d.i_pri ?? '—'}</td>
+                    <td className="col-power">{d.p_pri ?? '—'}</td>
+                    <td>{d.v_sec ?? '—'}</td>
+                    <td>{d.i_sec ?? '—'}</td>
+                    <td className="col-power">{d.p_sec ?? '—'}</td>
+                    <td className={
+                      d.temperature > 50 ? 'temp-critical' :
+                      d.temperature > 40 ? 'temp-warning'  : ''
+                    }>
                       {d.temperature ?? '—'}
                     </td>
                   </tr>
@@ -328,41 +261,51 @@ function DataExport({ alerts: liveAlerts }) {
           </table>
         </div>
 
-        {/* Pagination */}
         {totalPages > 1 && (
           <div className="pagination">
-            <button className="page-btn" disabled={page === 0}              onClick={() => setPage(0)}>⇤ First</button>
-            <button className="page-btn" disabled={page === 0}              onClick={() => setPage(p => p - 1)}>← Prev</button>
+            <button className="page-btn" disabled={page === 0}
+              onClick={() => setPage(0)}>⇤ First</button>
+            <button className="page-btn" disabled={page === 0}
+              onClick={() => setPage(p => p - 1)}>← Prev</button>
             <span className="page-info">Page {page + 1} of {totalPages}</span>
-            <button className="page-btn" disabled={page >= totalPages - 1}  onClick={() => setPage(p => p + 1)}>Next →</button>
-            <button className="page-btn" disabled={page >= totalPages - 1}  onClick={() => setPage(totalPages - 1)}>Last ⇥</button>
+            <button className="page-btn" disabled={page >= totalPages - 1}
+              onClick={() => setPage(p => p + 1)}>Next →</button>
+            <button className="page-btn" disabled={page >= totalPages - 1}
+              onClick={() => setPage(totalPages - 1)}>Last ⇥</button>
           </div>
         )}
       </div>
 
-      {/* ── Alerts log ── */}
+      {/* Thermal alerts log */}
       <div className="alerts-log-section">
         <div className="table-header">
           <div className="table-title">
             <Filter size={18} />
-            <span>Alerts from database ({dbAlerts.length})</span>
+            <span>Thermal Alerts ({alerts.length})</span>
           </div>
         </div>
         <div className="alerts-log">
-          {dbAlerts.length === 0 ? (
+          {alerts.length === 0 ? (
             <div className="no-alerts-log">
-              {serverOnline ? 'No alerts in selected range' : '⚠ Server offline'}
+              No thermal alerts in selected range
             </div>
           ) : (
-            dbAlerts.slice(0, 10).map(alert => (
-              <div key={alert.id} className={`alert-log-entry severity-${alert.severity}`}>
-                <span className="log-timestamp">{formatTimestamp(alert.recorded_at)}</span>
-                <span className={`log-severity severity-${alert.severity}`}>
-                  {alert.severity?.toUpperCase()}
+            alerts.slice(0, 30).map(a => (
+              <div key={a.id} className="alert-log-entry severity-critical">
+                <span className="log-timestamp">{fmt(a.recorded_at)}</span>
+                <span className="log-severity severity-critical">HOTSPOT</span>
+                <span className="log-message">
+                  Max {a.max_temp?.toFixed(1)}°C
+                  &nbsp;·&nbsp;
+                  {a.hotspot_count} region(s)
+                  &nbsp;·&nbsp;
+                  P_pri = {a.p_pri_at_alert?.toFixed(1)}W
                 </span>
-                <span className="log-message">{alert.message}</span>
-                {alert.temperature && <span className="log-temp">{alert.temperature}°C</span>}
-                {alert.location    && <span className="log-location">{alert.location}</span>}
+                {a.email_sent && (
+                  <span style={{ color: '#007566', fontSize: 11, fontWeight: 700 }}>
+                    ✉ Sent
+                  </span>
+                )}
               </div>
             ))
           )}
